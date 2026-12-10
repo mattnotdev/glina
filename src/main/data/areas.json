@@ -1,0 +1,9 @@
+[
+  {
+    "id": "cellar",
+    "description": "It's extremely dark, your eyes dart about attempting to find anything they could latch onto, however, they fail to do so. All you can tell is that the place is echoey, damp and uncomfortable. You do spot a faint light to the north, though.",
+    "exits": {
+      "north": ""
+    }
+  }
+]

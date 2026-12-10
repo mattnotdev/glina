@@ -20,7 +20,7 @@ So, example commands received by the server may present like so:
 
 `2|look|`
 
-Any incorrectly
+Any incorrectly parsed messages should not crash the server, at most they should just be ignored.
 
 # Limitations
 
