@@ -8,7 +8,7 @@ A basic message may look like this:
 
 > seq|command|message
 
-`seq` is the sequence number (helps keep track of which actions were actually received/performed) of the action.
+`seq` is the sequence number (helps keep track of which actions were actually received/performed) of the action. If the sequence number equals 0, it means it's an 'unreliable' message - client or server don't await a response, meaning it's less important and can fail.
 
 `command` is the requested command, for example, `say`, `north` or `look`. A list of compatible commands will eventually be added in here, or in a seperate file.
 
@@ -21,6 +21,8 @@ So, example commands received by the server may present like so:
 `2|look|`
 
 Any incorrectly parsed messages should not crash the server, at most they should just be ignored.
+
+Any messages sent from the client starting with `/` are local only, they do not query the server. Stuff like `/quit` which terminates the session instantly, or `/help` which lists the available backslash commands.
 
 # Limitations
 
