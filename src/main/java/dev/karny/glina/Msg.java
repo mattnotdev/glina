@@ -7,7 +7,12 @@ public record Msg (int sequence, String cmd, String message) {
     String s = new String(bytes, StandardCharsets.UTF_8);
     String temp[] = s.split("\\|", 3);
     int seq = Integer.parseInt(temp[0]);
-    return new Msg(seq, temp[1], temp[2]);
+    return new Msg(seq, temp[1], temp[2].trim());
+  }
+
+  @Override
+  public final String toString() {
+    return this.sequence + "|" + this.cmd + "|" + this.message;
   }
 
   public String asStr() {
