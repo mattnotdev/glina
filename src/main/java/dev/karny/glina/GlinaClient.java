@@ -4,21 +4,36 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.util.Scanner;
 
 public class GlinaClient {
+  private static DatagramSocket clientSocket;
   private static int sequenceNumber = 1;
 
   public static void runClient(InetSocketAddress to) {
     System.out.print("\033\143"); // clear
     
     Scanner scn = new Scanner(System.in);
-    try (DatagramSocket socket = new DatagramSocket()) {
+    try {
+      clientSocket = new DatagramSocket();
       System.out.println("Sending data to " + to + ".");
-      socket.setSoTimeout(1_000);
+
+      clientSocket.setSoTimeout(Helper.TIMEOUT_PERIOD);
+      Thread receiverThread = new Thread(() -> receiverFunc());
+      receiverThread.setDaemon(true);
+      receiverThread.start();
+
+      Thread pingThread = new Thread(() -> ping(to));
+      pingThread.setDaemon(true);
+      pingThread.start();
+      
       while(true) {
+        if (receiverThread.getState() == Thread.State.TERMINATED) {
+          throw new IOException("Server timed out, terminating session...");
+        }
         System.out.print("> ");
         // System.out.print("\033[?2K"); // clear current line
         String s[] = scn.nextLine().trim().split(" ", 2);
@@ -34,7 +49,7 @@ public class GlinaClient {
           continue;
         }
         if (s.length > 0) {
-          sendPacket(s, socket, to);
+          sendPacket(s, to);
         }
         else {
           System.out.println("Empty command, try again.");
@@ -43,33 +58,51 @@ public class GlinaClient {
     }
     catch (SocketException e) {
       System.out.println("CLIENT ERROR: " + e.getMessage());
+      return;
     }
     catch (IOException e) {
       System.out.println("CLIENT ERROR: " + e.getMessage());
+      return;
     }
-    scn.close();
+    finally {
+      scn.close();
+    }
   }
 
-  private static void sendPacket(String s[], DatagramSocket socket, InetSocketAddress to) throws IOException {
+  private static void receiverFunc() {
+    try {
+      while (true) {
+        byte[] buf = new byte[Helper.MAX_LENGTH];
+        DatagramPacket packet = new DatagramPacket(buf, buf.length);
+        clientSocket.receive(packet);
+        if (Helper.VERBATIM) {
+          String response = new String(packet.getData(), StandardCharsets.UTF_8);
+          System.out.println(response);
+        }
+        else {
+          Msg msg = Msg.parse(packet.getData());
+          if (msg.cmd().equals("PRINT")) {
+            String response = msg.message();
+            System.out.println(response);
+          }
+        }
+      }
+    }
+    catch (IOException e) {
+      System.out.println("receiverFunc: " + e.getMessage() + 
+          ";\nServer took too long to respond, terminating session...");
+      System.exit(1);
+    }
+  }
+
+  private static void sendPacket(String s[], InetSocketAddress to) throws IOException {
     String message = s.length > 1 ? s[1] : ""; 
     String cmd = abbreviate(s[0].toUpperCase());
 
     // do sequence num logic somewhere here
     
     Msg data = new Msg(sequenceNumber, cmd, message);
-    socket.send(new DatagramPacket(data.encode(), data.encode().length, to));
-    byte[] buf = new byte[Helper.MAX_LENGTH];
-    DatagramPacket packet = new DatagramPacket(buf, buf.length);
-    socket.receive(packet);
-    String response;
-    if (Helper.VERBATIM) {
-      response = new String(packet.getData(), StandardCharsets.UTF_8);
-    }
-    else {
-      Msg msg = Msg.parse(packet.getData());
-      response = msg.message();
-    }
-    System.out.println(response);
+    clientSocket.send(new DatagramPacket(data.encode(), data.encode().length, to));
   }
 
   private static String abbreviate(String s) {
@@ -79,7 +112,41 @@ public class GlinaClient {
       case "E" : return "EAST";
       case "S" : return "SOUTH";
       case "W" : return "WEST";
+      case "U" : return "UP";
+      case "D" : return "DOWN";
       default : return s;
+    }
+  }
+
+  // seq > 0; expects ACK response back
+  // ^^^ to add
+  public static void sendReliable(SocketAddress to, String cmd, String str) throws IOException {
+    Msg msg = new Msg(1, cmd.toUpperCase(), str);
+    clientSocket.send(new DatagramPacket(
+        msg.encode(), 
+        msg.encode().length,
+        to
+    ));
+  }
+
+  // seq = 0; mostly for ACK, doesn't expect to hear back
+  // ^^^ to add
+  public static void sendUnreliable() {
+    //todo
+  }
+
+  private static void ping(InetSocketAddress to) {
+    while (true) {
+      try {
+        sendReliable(to, "PING", "");
+        Thread.sleep(5_000);
+      }
+      catch (InterruptedException e) {
+        System.out.println("pingPong error: " + e.getMessage());
+      }
+      catch (IOException e) {
+        System.out.println("pingPong error: " + e.getMessage());
+      }
     }
   }
 

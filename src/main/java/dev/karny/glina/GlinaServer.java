@@ -49,6 +49,11 @@ public class GlinaServer {
     // System.out.println(msg.cmd());
     GlinaSession player = checkSession(to);
 
+    if (msg.cmd().equals("PING")) {
+      pong(to);
+      return;
+    }
+
     if (player == null) {
       if (msg.cmd().equals("JOIN")) {
         joinCmd(to, msg);
@@ -66,17 +71,21 @@ public class GlinaServer {
       case "SAY" : sayCmd(player, msg);
           break;
       case "LOOK" : lookCmd(player, msg);
-        break;
+          break;
       case "NORTH" :
       case "EAST" :
       case "SOUTH" :
       case "WEST" :
       case "UP" :
       case "DOWN" : moveCmd(player, msg);
-        break;
+          break;
       default : unknownCmd(player, msg);
           break;
     }
+  }
+
+  public static void pong(SocketAddress to) throws IOException {
+    sendReliable(to, "PONG", "");
   }
 
   // cmd to enter the server; only way to log in
