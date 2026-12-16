@@ -5,6 +5,7 @@ import java.net.SocketAddress;
 public class GlinaSession {
   public String username;
   public SocketAddress address;
+  public String room;
   
   public GlinaSession(String username, SocketAddress address) {
     this.username = username;

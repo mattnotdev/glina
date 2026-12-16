@@ -65,6 +65,15 @@ public class GlinaServer {
       //     break;
       case "SAY" : sayCmd(player, msg);
           break;
+      case "LOOK" : lookCmd(player, msg);
+        break;
+      case "NORTH" :
+      case "EAST" :
+      case "SOUTH" :
+      case "WEST" :
+      case "UP" :
+      case "DOWN" : moveCmd(player, msg);
+        break;
       default : unknownCmd(player, msg);
           break;
     }
@@ -95,17 +104,49 @@ public class GlinaServer {
     sendReliable(to, "PRINT", "Success! You shall now be known as '" + msg.message() + 
         "'. Welcome!");
     System.out.println("New player added: " + newPlayer);
+    rooms.get("cellar").present.add(newPlayer);
+    newPlayer.room = "cellar";
   }
 
   // requires logged in session
-  public static void sayCmd(GlinaSession to, Msg msg) throws IOException {
+  public static void sayCmd(GlinaSession player, Msg msg) throws IOException {
     // currently only sent back to the player
-    sendReliable(to.address, "PRINT", "You said " + msg.message());
+    sendReliable(player.address, "PRINT", "You said " + msg.message());
+  }
+
+  public static void lookCmd(GlinaSession player, Msg msg) throws IOException {
+    if (rooms.get(player.room) != null) {
+      sendReliable(player.address, "PRINT", rooms.get(player.room).description);
+      
+    }
+    else {
+      System.out.println("ERROR: Player " + player + " is in an invalid room " + player.room);
+      sendReliable(player.address, "ERR", "How did you get there? Are you in the void?");
+    }
+  }
+
+  public static void moveCmd(GlinaSession player, Msg msg) throws IOException {
+    if (rooms.get(player.room) != null) {
+      if (rooms.get(player.room).exits.containsKey(msg.cmd())) {
+        movePlayer(player, rooms.get(player.room).exits.get(msg.cmd()));
+      }
+    }
+    else {
+      System.out.println("ERROR: Player " + player + " is in an invalid room " + player.room);
+      sendReliable(player.address, "ERR", "How did you end up there? Gone fishing?");
+    }
+    sendReliable(player.address, "PRINT", "Moving " + msg.cmd() + "...");
+  }
+
+  public static void movePlayer(GlinaSession player, String newRoom) {
+    rooms.get(player.room).present.remove(player);
+    player.room = newRoom;
+    rooms.get(newRoom).present.add(player);
   }
 
   // requires logged in session
-  public static void unknownCmd(GlinaSession to, Msg msg) throws IOException {
-    sendReliable(to.address, "PRINT", "I don't recognize the action '"+ msg.cmd() +"', sorry!");
+  public static void unknownCmd(GlinaSession player, Msg msg) throws IOException {
+    sendReliable(player.address, "PRINT", "I don't recognize the action '"+ msg.cmd() +"', sorry!");
   }
   
   // seq > 0; expects ACK response back
@@ -138,6 +179,7 @@ public class GlinaServer {
     System.out.print("\033\143");
 
     try {
+      loadData();
       serverSocket = new DatagramSocket(4445);
       System.out.println("glina running on localhost:4445");
       while(true) {
@@ -147,7 +189,7 @@ public class GlinaServer {
         // int n = packet.getLength();
         Msg received = Msg.parse(packet.getData());
         System.out.println(packet.getSocketAddress() + " " + received.asStr());
-        System.out.println(received.cmd());
+        // System.out.println(received.cmd());
         cmdHandler(packet.getSocketAddress(), received);
       }
     }

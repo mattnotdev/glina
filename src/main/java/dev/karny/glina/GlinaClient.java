@@ -61,7 +61,14 @@ public class GlinaClient {
     byte[] buf = new byte[Helper.MAX_LENGTH];
     DatagramPacket packet = new DatagramPacket(buf, buf.length);
     socket.receive(packet);
-    String response = new String(packet.getData(), StandardCharsets.UTF_8);
+    String response;
+    if (Helper.VERBATIM) {
+      response = new String(packet.getData(), StandardCharsets.UTF_8);
+    }
+    else {
+      Msg msg = Msg.parse(packet.getData());
+      response = msg.message();
+    }
     System.out.println(response);
   }
 
