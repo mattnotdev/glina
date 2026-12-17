@@ -142,18 +142,26 @@ public class GlinaServer {
     System.out.println("New player added: " + newPlayer);
     rooms.get("cellar").present.add(newPlayer);
     newPlayer.room = "cellar";
+    lookCmd(newPlayer, msg);
   }
 
   // requires logged in session
   public static void sayCmd(GlinaSession player, Msg msg) throws IOException {
     // currently only sent back to the player
     sendReliable(player.address, "PRINT", "You said " + msg.message());
+    for (var p : rooms.get(player.room).present) {
+      if (p.address.equals(player.address)) {
+        continue;
+      }
+      if (p.room.equals(player.room)) {
+        sendReliable(p.address, "PRINT", player.username + " said: " + msg.message());
+      }
+    }
   }
 
   public static void lookCmd(GlinaSession player, Msg msg) throws IOException {
     if (rooms.get(player.room) != null) {
       sendReliable(player.address, "PRINT", rooms.get(player.room).description);
-      
     }
     else {
       System.out.println("ERROR: Player " + player + " is in an invalid room " + player.room);
@@ -165,15 +173,16 @@ public class GlinaServer {
     if (rooms.get(player.room) != null) {
       if (rooms.get(player.room).exits.containsKey(msg.cmd())) {
         movePlayer(player, rooms.get(player.room).exits.get(msg.cmd()));
+        sendReliable(player.address, "PRINT", "Moving " + msg.cmd() + "...");
+        lookCmd(player, msg);
       }
     }
     else {
       System.out.println("ERROR: Player " + player + " is in an invalid room " + player.room);
       sendReliable(player.address, "ERR", "How did you end up there? Gone fishing?");
     }
-    sendReliable(player.address, "PRINT", "Moving " + msg.cmd() + "...");
   }
-
+  
   public static void movePlayer(GlinaSession player, String newRoom) {
     rooms.get(player.room).present.remove(player);
     player.room = newRoom;
@@ -233,7 +242,7 @@ public class GlinaServer {
       }
     }
     for (var addr : dead) {
-      disconnect(addr);
+      disconnect(addr, "Player hasn't responded to several commands");
     }
   }
 
@@ -247,11 +256,11 @@ public class GlinaServer {
       }
     }
     for (var addr : stale) {
-      disconnect(addr);
+      disconnect(addr, "Player timed out; removing from list");
     }
   }
 
-  private static void disconnect(SocketAddress addr) {
+  private static void disconnect(SocketAddress addr, String reason) {
     GlinaSession s = checkSession(addr);
     if (s != null) {
       Room r = rooms.get(s.room);
@@ -259,7 +268,7 @@ public class GlinaServer {
         r.present.remove(s);
       }
       activePlayers.remove(s);
-      System.out.println(s + " has vanished without a trace. (Player timed out; removing from list)");
+      System.out.println(s + " has vanished without a trace. ("+ reason +")");
     }
     pending.remove(addr);
     nextOutSeq.remove(addr);

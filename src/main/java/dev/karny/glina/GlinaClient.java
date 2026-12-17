@@ -196,8 +196,8 @@ public class GlinaClient {
   }
 
   public static void main(String[] args) {
-    String toIp = args.length > 1 ? args[0] : "localhost";
-    int toPort = args.length > 2 ? Integer.parseInt(args[1]) : 4445;
+    String toIp = args.length > 0 ? args[0] : "localhost";
+    int toPort = args.length > 1 ? Integer.parseInt(args[1]) : 4445;
     var to = new InetSocketAddress(toIp, toPort);
     runClient(to);
   }
