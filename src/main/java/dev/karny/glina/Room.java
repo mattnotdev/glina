@@ -8,7 +8,7 @@ public class Room {
   public String name;
   public String description;
   public HashMap<String, String> exits = new HashMap<>();
-  public ArrayList<GlinaSession> present = new ArrayList<>(); // change string to player class when added
+  public ArrayList<GlinaSession> present = new ArrayList<>();
 
   public Room(String id, String name, String description) {
     this.id = id;

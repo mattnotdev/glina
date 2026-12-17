@@ -2,9 +2,9 @@ This file lists every available command, sent by either side of the session.
 
 # Universal
 
-- `ACK` - acknowledgment response, used as a way to ensure the prior command was received, could be sent by either side of the session. __The acknowledgment command is considered unreliable__, which means it's sent with the sequence number 0, and the sender does not expect an answer back. [todo]
+- `ACK` - acknowledgment response, used as a way to ensure the prior command was received, could be sent by either side of the session. __The acknowledgment command is considered unreliable__, which means it's sent with the sequence number 0, and the sender does not expect an answer back.
 
-- `PING` and `PONG` - used to check if the player or server hasn't timed out. Sent out periodically to make sure the session is 'alive'. `PING` should be met with a `PONG`. [todo]
+- `PING` and `PONG` - used to check if the player or server hasn't timed out. Sent out periodically to make sure the session is 'alive'. `PING` should be met with a `PONG`.
 
 # Client -> Server specific
 

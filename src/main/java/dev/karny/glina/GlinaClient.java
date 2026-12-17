@@ -6,12 +6,13 @@ import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.SocketException;
-import java.nio.charset.StandardCharsets;
 import java.util.Scanner;
 
 public class GlinaClient {
   private static DatagramSocket clientSocket;
   private static int sequenceNumber = 1;
+  private static volatile int lastAck = 0;
+  private static int lastIn = 0;
 
   public static void runClient(InetSocketAddress to) {
     System.out.print("\033\143"); // clear
@@ -75,16 +76,43 @@ public class GlinaClient {
         byte[] buf = new byte[Helper.MAX_LENGTH];
         DatagramPacket packet = new DatagramPacket(buf, buf.length);
         clientSocket.receive(packet);
-        if (Helper.VERBATIM) {
-          String response = new String(packet.getData(), StandardCharsets.UTF_8);
-          System.out.println(response);
+
+        Msg msg = Msg.parse(packet.getData());
+        if (msg == null) {
+          continue;
         }
-        else {
-          Msg msg = Msg.parse(packet.getData());
-          if (msg.cmd().equals("PRINT")) {
-            String response = msg.message();
-            System.out.println(response);
+        
+        if (msg.cmd().equals("ACK")) {
+          try {
+            lastAck = Integer.parseInt(msg.message());
           }
+          catch (NumberFormatException e) {
+            System.out.println("Invalid ACK number provided");
+          }
+          if (!Helper.VERBATIM) {
+            continue;
+          }
+        }
+
+        if (msg.sequence() > 0) {
+          // incorrect order fix
+          if (msg.sequence() > lastIn + 1) {
+            continue;
+          }
+          // reduplicated message fix
+          sendUnreliable(packet.getSocketAddress(), "ACK", String.valueOf(msg.sequence()));
+          if (msg.sequence() <= lastIn) {
+            continue;
+          }
+          lastIn = msg.sequence();
+        }
+
+        if (Helper.VERBATIM) {
+          System.out.println(msg.asStr());
+        }
+        else if (msg.cmd().equals("PRINT")) {
+          String response = msg.message();
+          System.out.println(response);
         }
       }
     }
@@ -98,11 +126,27 @@ public class GlinaClient {
   private static void sendPacket(String s[], InetSocketAddress to) throws IOException {
     String message = s.length > 1 ? s[1] : ""; 
     String cmd = abbreviate(s[0].toUpperCase());
-
-    // do sequence num logic somewhere here
     
     Msg data = new Msg(sequenceNumber, cmd, message);
-    clientSocket.send(new DatagramPacket(data.encode(), data.encode().length, to));
+    byte[] by = data.encode();
+
+    for (int attempt = 0; attempt < Helper.MAX_RETRIES; ++attempt) {
+      clientSocket.send(new DatagramPacket(by, by.length, to));
+      long deadline = System.currentTimeMillis() + Helper.RETRY_PERIOD;
+      while(System.currentTimeMillis() < deadline) {
+        if (lastAck >= sequenceNumber) {
+          sequenceNumber++;
+          return;
+        }
+        try {
+          Thread.sleep(50);
+        }
+        catch (InterruptedException e) {
+          System.out.println("sendPacket: " + e.getMessage());
+        }
+      }
+    }
+    throw new IOException("Server isn't responding.");
   }
 
   private static String abbreviate(String s) {
@@ -118,10 +162,8 @@ public class GlinaClient {
     }
   }
 
-  // seq > 0; expects ACK response back
-  // ^^^ to add
   public static void sendReliable(SocketAddress to, String cmd, String str) throws IOException {
-    Msg msg = new Msg(1, cmd.toUpperCase(), str);
+    Msg msg = new Msg(sequenceNumber, cmd.toUpperCase(), str);
     clientSocket.send(new DatagramPacket(
         msg.encode(), 
         msg.encode().length,
@@ -129,16 +171,19 @@ public class GlinaClient {
     ));
   }
 
-  // seq = 0; mostly for ACK, doesn't expect to hear back
-  // ^^^ to add
-  public static void sendUnreliable() {
-    //todo
+  public static void sendUnreliable(SocketAddress to, String cmd, String str) throws IOException {
+    Msg msg = new Msg(0, cmd.toUpperCase(), str);
+    clientSocket.send(new DatagramPacket(
+        msg.encode(), 
+        msg.encode().length,
+        to
+    ));
   }
 
   private static void ping(InetSocketAddress to) {
     while (true) {
       try {
-        sendReliable(to, "PING", "");
+        sendUnreliable(to, "PING", "");
         Thread.sleep(5_000);
       }
       catch (InterruptedException e) {

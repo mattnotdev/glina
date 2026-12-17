@@ -4,15 +4,32 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.SocketAddress;
-import java.net.SocketException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 public class GlinaServer {
   private static DatagramSocket serverSocket;
   private static HashMap<String, Room> rooms;
   private static ArrayList<GlinaSession> activePlayers = new ArrayList<>();
+  private record Inbound(SocketAddress from, Msg msg) {}
+  private static final BlockingQueue<Inbound> queue = new LinkedBlockingQueue<>();
+  private static final ConcurrentHashMap<SocketAddress, Integer> lastSeq = new ConcurrentHashMap<>();
+  private static final HashMap<SocketAddress, Integer> nextOutSeq = new HashMap<>();
+  private static final HashMap<SocketAddress, LinkedHashMap<Integer, Pending>> pending = new HashMap<>();
+
+  private static class Pending {
+    final Msg msg;
+    long sentAt = System.currentTimeMillis();
+    int retries = 0;
+    Pending(Msg msg) {
+      this.msg = msg;
+    }
+  }
 
   public static void loadData() {
     // very primitive approach but i can't be bothered with json rn
@@ -34,10 +51,6 @@ public class GlinaServer {
         "tavern", "Ye'old Tavern",
         "Your eyes can finally see clearly, still adjusting to the intense change of scenery. " +
         "You've ended up inside of a tavern, but it seems you're here at a quiet hour."
-        // "A drunkard's out cold, sitting near the bar, unresponsive. " +
-        // "There appears to be at least one responsive person though, a tall, bulky, " +
-        // "mustached man. You could probably approach him and <talk> to him." 
-        // maybe later
     ));
     rooms.get("cellar").exits.put("NORTH", "stairs"); // cellar -> stairs
     rooms.get("stairs").exits.put("UP", "tavern"); // stairs -> tavern
@@ -46,8 +59,24 @@ public class GlinaServer {
   }
 
   public static void cmdHandler(SocketAddress to, Msg msg) throws IOException {
-    // System.out.println(msg.cmd());
     GlinaSession player = checkSession(to);
+
+    if (player != null) {
+      player.refresh();
+    }
+
+    if (msg.cmd().equals("ACK")) {
+      var p = pending.get(to);
+      if (p != null) {
+        try {
+          p.remove(Integer.parseInt(msg.message()));
+        }
+        catch (NumberFormatException e) {
+          System.out.println("cmdHandler: " + e.getMessage());
+        }
+      }
+      return;
+    }
 
     if (msg.cmd().equals("PING")) {
       pong(to);
@@ -66,8 +95,6 @@ public class GlinaServer {
     }
 
     switch (msg.cmd()) {
-      // case "JOIN" : joinCmd(to, msg);
-      //     break;
       case "SAY" : sayCmd(player, msg);
           break;
       case "LOOK" : lookCmd(player, msg);
@@ -85,7 +112,7 @@ public class GlinaServer {
   }
 
   public static void pong(SocketAddress to) throws IOException {
-    sendReliable(to, "PONG", "");
+    sendUnreliable(to, "PONG", "");
   }
 
   // cmd to enter the server; only way to log in
@@ -158,21 +185,24 @@ public class GlinaServer {
     sendReliable(player.address, "PRINT", "I don't recognize the action '"+ msg.cmd() +"', sorry!");
   }
   
-  // seq > 0; expects ACK response back
-  // ^^^ to add
   public static void sendReliable(SocketAddress to, String cmd, String str) throws IOException {
-    Msg msg = new Msg(1, cmd.toUpperCase(), str);
-    serverSocket.send(new DatagramPacket(
-        msg.encode(), 
-        msg.encode().length,
-        to
-    ));
+    int seq = nextOutSeq.getOrDefault(to, 1);
+    nextOutSeq.put(to, seq + 1);
+    Msg msg = new Msg(seq, cmd.toUpperCase(), str);
+    pending.computeIfAbsent(to, k -> new LinkedHashMap<>()).put(seq, new Pending(msg));
+
+    send(to, msg);
   }
 
-  // seq = 0; mostly for ACK, doesn't expect to hear back
-  // ^^^ to add
-  public static void sendUnreliable() {
-    //todo
+  public static void sendUnreliable(SocketAddress to, String cmd, String str) throws IOException {
+    Msg msg = new Msg(0, cmd.toUpperCase(), str);
+    send(to, msg);
+  }
+
+  private static void send(SocketAddress to, Msg msg) throws IOException {
+    if (Math.random() < 0.3) return;
+    byte[] b = msg.encode();
+    serverSocket.send(new DatagramPacket(b, b.length, to));
   }
 
   public static GlinaSession checkSession(SocketAddress to) {
@@ -184,28 +214,105 @@ public class GlinaServer {
     return null;
   }
 
+  private static void retransmitTick() throws IOException {
+    long now = System.currentTimeMillis();
+    var dead = new ArrayList<SocketAddress>();
+
+    for (var e : pending.entrySet()) {
+      for (Pending p : e.getValue().values()) {
+        if (now - p.sentAt < Helper.RETRY_PERIOD) {
+          continue;
+        }
+        if (p.retries >= Helper.MAX_RETRIES) {
+          dead.add(e.getKey()); 
+          break;
+        }
+        p.retries++;
+        p.sentAt = now;
+        send(e.getKey(), p.msg);
+      }
+    }
+    for (var addr : dead) {
+      disconnect(addr);
+    }
+  }
+
+  private static void timeoutTick() {
+    long now = System.currentTimeMillis();
+    var stale = new ArrayList<SocketAddress>();
+
+    for (var s : activePlayers) {
+      if (now - s.lastActivity > Helper.TIMEOUT_PERIOD * 3) {
+        stale.add(s.address);
+      }
+    }
+    for (var addr : stale) {
+      disconnect(addr);
+    }
+  }
+
+  private static void disconnect(SocketAddress addr) {
+    GlinaSession s = checkSession(addr);
+    if (s != null) {
+      Room r = rooms.get(s.room);
+      if (r != null) {
+        r.present.remove(s);
+      }
+      activePlayers.remove(s);
+      System.out.println(s + " has vanished without a trace. (Player timed out; removing from list)");
+    }
+    pending.remove(addr);
+    nextOutSeq.remove(addr);
+    lastSeq.remove(addr);
+  }
+
   public static void main(String[] args) {
     System.out.print("\033\143");
 
     try {
       loadData();
       serverSocket = new DatagramSocket(4445);
+
+      Thread gameQueue = new Thread(() -> {
+        while (true) {
+          try {
+            Inbound in = queue.poll(100, TimeUnit.MILLISECONDS);
+            if (in != null) {
+              cmdHandler(in.from(), in.msg());
+            }
+            retransmitTick();
+            timeoutTick();
+          } 
+          catch (Exception e) {
+            System.out.println("SERVER TICK ERROR: " + e.getMessage());
+          }
+        }
+      });
+      gameQueue.start();
+
       System.out.println("glina running on localhost:4445");
       while(true) {
         byte[] buf = new byte[Helper.MAX_LENGTH];
         DatagramPacket packet = new DatagramPacket(buf, buf.length);
         serverSocket.receive(packet);
-        // int n = packet.getLength();
         Msg received = Msg.parse(packet.getData());
-        System.out.println(packet.getSocketAddress() + " " + received.asStr());
-        // System.out.println(received.cmd());
-        cmdHandler(packet.getSocketAddress(), received);
+        var from = packet.getSocketAddress();
+        if (received == null) {
+          continue;
+        }
+        if (received.sequence() > 0) {
+          sendUnreliable(from, "ACK", String.valueOf(received.sequence()));
+          if (received.sequence() <= lastSeq.getOrDefault(from, 0)) {
+            continue;
+          }
+          lastSeq.put(from, received.sequence());
+        }
+
+        System.out.println(from + " " + received.asStr());
+        queue.offer(new Inbound(from, received));
       }
     }
-    catch (SocketException e) {
-      System.out.println("SERVER ERRROR: " + e.getMessage());
-    }
-    catch (IOException e) {
+    catch (Exception e) {
       System.out.println("SERVER ERROR: " + e.getMessage());
     }
     finally {

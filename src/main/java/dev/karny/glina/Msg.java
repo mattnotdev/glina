@@ -6,8 +6,16 @@ public record Msg (int sequence, String cmd, String message) {
   public static Msg parse(byte[] bytes) {
     String s = new String(bytes, StandardCharsets.UTF_8);
     String temp[] = s.split("\\|", 3);
-    int seq = Integer.parseInt(temp[0]);
-    return new Msg(seq, temp[1], temp[2].trim());
+    if (temp.length < 3) {
+      return null;
+    }
+    try {
+      int seq = Integer.parseInt(temp[0].trim());
+      return new Msg(seq, temp[1].trim().toUpperCase(), temp[2].trim());
+    }
+    catch (NumberFormatException e) {
+      return null;
+    }
   }
 
   @Override
