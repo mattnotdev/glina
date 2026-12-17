@@ -22,6 +22,9 @@ public class GlinaServer {
   private static final HashMap<SocketAddress, Integer> nextOutSeq = new HashMap<>();
   private static final HashMap<SocketAddress, LinkedHashMap<Integer, Pending>> pending = new HashMap<>();
 
+  private static boolean LOSSY_MODE = false;
+  private static boolean REDUP_MODE = false;
+
   private static class Pending {
     final Msg msg;
     long sentAt = System.currentTimeMillis();
@@ -50,12 +53,21 @@ public class GlinaServer {
     rooms.put("tavern", new Room(
         "tavern", "Ye'old Tavern",
         "Your eyes can finally see clearly, still adjusting to the intense change of scenery. " +
-        "You've ended up inside of a tavern, but it seems you're here at a quiet hour."
+        "You've ended up inside of a tavern, but it seems you're here at a quiet hour." +
+        "There's a door on the <east>."
+    ));
+    rooms.put("outside", new Room(
+        "outside", "Outside the tavern",
+        "Now outside, you look into the distant horizon. You don't see anything besides " +
+        "the tavern you've just walked out of. In fact, it seems as if the tavern is the only thing of " +
+        "interest around here. You don't think walking in any direction besides back <west> is a good idea."
     ));
     rooms.get("cellar").exits.put("NORTH", "stairs"); // cellar -> stairs
     rooms.get("stairs").exits.put("UP", "tavern"); // stairs -> tavern
+    rooms.get("tavern").exits.put("EAST", "outside"); // tavern -> outside
     rooms.get("stairs").exits.put("SOUTH", "cellar"); // stairs -> cellar
     rooms.get("tavern").exits.put("DOWN", "stairs"); // tavern -> stairs
+    rooms.get("outside").exits.put("WEST", "tavern"); // outside -> tavern
   }
 
   public static void cmdHandler(SocketAddress to, Msg msg) throws IOException {
@@ -98,6 +110,8 @@ public class GlinaServer {
       case "SAY" : sayCmd(player, msg);
           break;
       case "LOOK" : lookCmd(player, msg);
+          break;
+      case "DESCRIBE" : describeCmd(player, msg);
           break;
       case "NORTH" :
       case "EAST" :
@@ -148,13 +162,17 @@ public class GlinaServer {
   // requires logged in session
   public static void sayCmd(GlinaSession player, Msg msg) throws IOException {
     // currently only sent back to the player
-    sendReliable(player.address, "PRINT", "You said " + msg.message());
+    sendReliable(player.address, "PRINT", "You said: " + msg.message());
+    broadcastExcept(player, player.username + " said: " + msg.message());
+  }
+
+  public static void broadcastExcept(GlinaSession player, String message) throws IOException {
     for (var p : rooms.get(player.room).present) {
       if (p.address.equals(player.address)) {
         continue;
       }
       if (p.room.equals(player.room)) {
-        sendReliable(p.address, "PRINT", player.username + " said: " + msg.message());
+        sendReliable(p.address, "PRINT", message);
       }
     }
   }
@@ -169,9 +187,31 @@ public class GlinaServer {
     }
   }
 
+  public static void describeCmd(GlinaSession player, Msg msg) throws IOException {
+    StringBuilder sb = new StringBuilder();
+    if (rooms.get(player.room) != null) {
+      sb.append("You're currently in '" + rooms.get(player.room).name + "'\n");
+      sb.append("Exits: ");
+      for (var e : rooms.get(player.room).exits.entrySet()) {
+        sb.append(e.getKey() + " ");
+      }
+      sb.append("\nPlayers: ");
+      for (var p : rooms.get(player.room).present) {
+        sb.append("'" + p.username + "' ");
+      }
+    }
+    else {
+      System.out.println("ERROR: Player " + player + " is in an invalid room " + player.room);
+      sendReliable(player.address, "ERR", "How did you end up there? Gone fishing?");
+      return;
+    }
+    sendReliable(player.address, "PRINT", sb.toString());
+  }
+
   public static void moveCmd(GlinaSession player, Msg msg) throws IOException {
     if (rooms.get(player.room) != null) {
       if (rooms.get(player.room).exits.containsKey(msg.cmd())) {
+        broadcastExcept(player, player.username + " moved to a different room.");
         movePlayer(player, rooms.get(player.room).exits.get(msg.cmd()));
         sendReliable(player.address, "PRINT", "Moving " + msg.cmd() + "...");
         lookCmd(player, msg);
@@ -183,7 +223,7 @@ public class GlinaServer {
     }
   }
   
-  public static void movePlayer(GlinaSession player, String newRoom) {
+  public static void movePlayer(GlinaSession player, String newRoom) {;
     rooms.get(player.room).present.remove(player);
     player.room = newRoom;
     rooms.get(newRoom).present.add(player);
@@ -209,9 +249,20 @@ public class GlinaServer {
   }
 
   private static void send(SocketAddress to, Msg msg) throws IOException {
-    if (Math.random() < 0.3) return;
+    // debug for packet loss
+    if (LOSSY_MODE) {
+      if (Math.random() < 0.3) {
+        return;
+      }
+    }
     byte[] b = msg.encode();
     serverSocket.send(new DatagramPacket(b, b.length, to));
+    // debug for packet loss
+    if (REDUP_MODE) {
+      if (Math.random() < 0.2) {
+        serverSocket.send(new DatagramPacket(b, b.length, to));
+      }
+    }
   }
 
   public static GlinaSession checkSession(SocketAddress to) {
@@ -268,7 +319,13 @@ public class GlinaServer {
         r.present.remove(s);
       }
       activePlayers.remove(s);
-      System.out.println(s + " has vanished without a trace. ("+ reason +")");
+      System.out.println(s.username + " lost conection (" + reason + ")");
+      try {
+        broadcastExcept(s, s.username + " has vanished without a trace... ("+ reason+ ")");
+      }
+      catch (IOException e) {
+        System.out.println("Couldn't broadcast disconnect message");
+      }
     }
     pending.remove(addr);
     nextOutSeq.remove(addr);
@@ -276,11 +333,35 @@ public class GlinaServer {
   }
 
   public static void main(String[] args) {
+    int serverPort = 4445;
+
+    for (var a : args) {
+      if (a.startsWith("-")) {
+        switch (a.substring(1)) {
+          case "l": LOSSY_MODE = true;
+              break;
+          case "d": REDUP_MODE = true;
+              break;
+          default: System.out.println("Unknown parameter '" + a.substring(1) + "'");
+              break;
+        }
+      }
+      else {
+        try {
+          serverPort = Integer.parseInt(a);
+        }
+        catch (NumberFormatException e) {
+          System.out.println("Invalid port number: " + e.getMessage());
+          return;
+        }
+      }
+    }
+
     System.out.print("\033\143");
 
     try {
       loadData();
-      serverSocket = new DatagramSocket(4445);
+      serverSocket = new DatagramSocket(serverPort);
 
       Thread gameQueue = new Thread(() -> {
         while (true) {
@@ -299,7 +380,13 @@ public class GlinaServer {
       });
       gameQueue.start();
 
-      System.out.println("glina running on localhost:4445");
+      System.out.println("glina running on localhost:" + serverPort);
+      if (LOSSY_MODE) {
+        System.out.println("PACKET LOSS MODE: ON");
+      }
+      if (REDUP_MODE) {
+        System.out.println("DUPLICATE SENT PACKETS: ON");
+      }
       while(true) {
         byte[] buf = new byte[Helper.MAX_LENGTH];
         DatagramPacket packet = new DatagramPacket(buf, buf.length);

@@ -6,21 +6,36 @@ import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.SocketException;
-import java.util.Scanner;
+
+import org.jline.reader.EndOfFileException;
+import org.jline.reader.LineReader;
+import org.jline.reader.LineReaderBuilder;
+import org.jline.reader.UserInterruptException;
+import org.jline.terminal.Terminal;
+import org.jline.terminal.TerminalBuilder;
+import org.jline.utils.AttributedString;
+import org.jline.utils.AttributedStringBuilder;
+import org.jline.utils.AttributedStyle;
+
 
 public class GlinaClient {
   private static DatagramSocket clientSocket;
   private static int sequenceNumber = 1;
   private static volatile int lastAck = 0;
   private static int lastIn = 0;
+  private static Terminal terminal;
+  private static LineReader reader;
 
   public static void runClient(InetSocketAddress to) {
     System.out.print("\033\143"); // clear
     
-    Scanner scn = new Scanner(System.in);
+    // Scanner scn = new Scanner(System.in);
     try {
+      terminal = TerminalBuilder.builder().system(true).build();
+      reader = LineReaderBuilder.builder().terminal(terminal).build();
+
       clientSocket = new DatagramSocket();
-      System.out.println("Sending data to " + to + ".");
+      reader.printAbove("Sending data to " + to + ".");
 
       clientSocket.setSoTimeout(Helper.TIMEOUT_PERIOD);
       Thread receiverThread = new Thread(() -> receiverFunc());
@@ -35,17 +50,23 @@ public class GlinaClient {
         if (receiverThread.getState() == Thread.State.TERMINATED) {
           throw new IOException("Server timed out, terminating session...");
         }
-        System.out.print("> ");
+        String line;
+        try {
+          line = reader.readLine("> ");
+        }
+        catch (UserInterruptException | EndOfFileException e) {
+          break;
+        }
+
         // System.out.print("\033[?2K"); // clear current line
-        String s[] = scn.nextLine().trim().split(" ", 2);
-        System.out.flush();
+        String s[] = line.trim().split(" ", 2);
         
         if (s[0].startsWith("/")) {
           if (s[0].substring(1).equals("quit")) {
             break;
           }
           else {
-            System.out.println("Unknown command. Use /help for a list of available commands.");
+            reader.printAbove("Unknown command. Use /help for a list of available commands.");
           }
           continue;
         }
@@ -53,7 +74,7 @@ public class GlinaClient {
           sendPacket(s, to);
         }
         else {
-          System.out.println("Empty command, try again.");
+          reader.printAbove("Empty command, try again.");
         }
       }
     }
@@ -66,7 +87,12 @@ public class GlinaClient {
       return;
     }
     finally {
-      scn.close();
+      if (terminal != null) {
+        try {
+          terminal.close();
+        }
+        catch (IOException e) {}
+      }
     }
   }
 
@@ -87,7 +113,7 @@ public class GlinaClient {
             lastAck = Integer.parseInt(msg.message());
           }
           catch (NumberFormatException e) {
-            System.out.println("Invalid ACK number provided");
+            reader.printAbove("Invalid ACK number provided");
           }
           if (!Helper.VERBATIM) {
             continue;
@@ -108,17 +134,29 @@ public class GlinaClient {
         }
 
         if (Helper.VERBATIM) {
-          System.out.println(msg.asStr());
+          reader.printAbove(msg.asStr());
         }
         else if (msg.cmd().equals("PRINT")) {
           String response = msg.message();
-          System.out.println(response);
+          reader.printAbove(response);
+        }
+        else if (msg.cmd().equals("ERR")) {
+          AttributedString response = new AttributedStringBuilder()
+              .append(msg.message(), AttributedStyle.DEFAULT.foreground(AttributedStyle.RED))
+              .toAttributedString();
+          reader.printAbove(response);
         }
       }
     }
     catch (IOException e) {
-      System.out.println("receiverFunc: " + e.getMessage() + 
+      reader.printAbove("receiverFunc: " + e.getMessage() + 
           ";\nServer took too long to respond, terminating session...");
+      try {
+        terminal.close();
+      }
+      catch (IOException ee) {
+        
+      }
       System.exit(1);
     }
   }

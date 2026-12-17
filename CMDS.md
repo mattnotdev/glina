@@ -8,11 +8,13 @@ This file lists every available command, sent by either side of the session.
 
 # Client -> Server specific
 
+Commands with an \* at the end require the player to log in first through the `JOIN` command, otherwise they'll just be met with an error message. 
+
 - `JOIN <username>` - command to log in the player, required to enter the game, takes in a username variable. Username must be between 3 and 24 letters.
 
-- `LEAVE` - command for the player to gracefully exit the server; let's the server know it can safely terminate the session. Client must join beforehand. [todo]
+- `SAY <msg>`\* - broadcasts the player's message to the people in the same room.
 
-- `<direction>` - main way of traversal through the world, can only move if it is a valid exit from the current room to the other. One letter abbreviations are also accepted. Client must join beforehand. List of directions:
+- `<direction>`\* - main way of traversal through the world, can only move if it is a valid exit from the current room to the other. One letter abbreviations are also accepted. List of directions:
   - NORTH or N,
   - EAST or E,
   - SOUTH or S,
@@ -20,10 +22,18 @@ This file lists every available command, sent by either side of the session.
   - UP or U,
   - DOWN or D
 
-- `LOOK` - displays the current room description. Client must join beforehand.
+- `LOOK`\* - displays the current room description.
+
+- `DESCRIBE`\* - displays information about the current room you're in, including the name, it's exits and active players in the area.
 
 # Server -> Client specific
 
 - `PRINT` - server sends this for the client to print out in their terminal. Client handles the parsing.
 
 - `ERR` - server sends this out if the received message is malformed or the client attempts using commands they aren't supposed to (like `LOOK` without joining in yet).
+
+# Client
+
+All local commands start with a /. Server does not receive any data, and the commands only work client-side.
+
+- `/quit` - abruptly closes the session, doesn't inform the server about the disappearance directly (although after some time the server will recognize that there's no response from the client, terminating the session, informing others).
